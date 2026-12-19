@@ -1,0 +1,28 @@
+groups:
+  - name: service-errors
+    rules:
+      - alert: HighServiceErrorRate
+        expr: |
+          (
+            sum by (job) (
+              rate(http_requests_total{
+                job=~"user-service|product-service|order-service",
+                status="5xx"
+              }[5m])
+            )
+            /
+            clamp_min(
+              sum by (job) (
+                rate(http_requests_total{
+                  job=~"user-service|product-service|order-service"
+                }[5m])
+              ),
+              1e-9
+            )
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High HTTP error rate on {{ $labels.job }}"
+          description: "More than 5% of requests have returned 5xx responses for at least 5 minutes."

@@ -43,6 +43,8 @@ jobs:
       POSTGRES_PASSWORD: e2e-${{ github.run_id }}-${{ github.run_attempt }}
       JWT_SECRET: e2e-only-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
       GATEWAY_PORT: "8080"
+      GRAFANA_ADMIN_USER: e2e_admin
+      GRAFANA_ADMIN_PASSWORD: e2e-only-${{ github.run_id }}-${{ github.run_attempt }}-grafana
       PLAYWRIGHT_BASE_URL: http://127.0.0.1:8080
     steps:
       - name: Check out repository

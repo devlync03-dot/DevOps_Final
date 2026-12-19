@@ -145,3 +145,39 @@ terraform destroy
 
 The SecureString parameters are created separately in Parameter Store and are
 not deleted by `terraform destroy`; remove them separately if no longer needed.
+
+## Phase 9: Prometheus and Grafana
+
+Monitoring starts with the rest of the Compose stack. Copy `.env.example` to
+`.env` if you have not already, then set a unique `GRAFANA_ADMIN_PASSWORD`.
+Start or update the stack and wait for its health checks:
+
+```bash
+docker compose up --build --detach --wait --wait-timeout 300
+```
+
+Open Grafana at `http://localhost:3000` and sign in with
+`GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` from `.env`. The **E-commerce
+Service Overview** dashboard is provisioned automatically. Prometheus is
+available at `http://localhost:9090`; check **Status → Targets** to confirm all
+six scrape targets are up.
+
+Prometheus scrapes the three FastAPI `/metrics` endpoints, node_exporter host
+metrics, and cAdvisor container metrics every 15 seconds. The dashboard shows
+request rate, 5xx error rate, p95 request latency, host CPU, host memory, and
+the number of containers in the Compose project. The
+`HighServiceErrorRate` rule fires after a service
+has returned 5xx responses for over 5% of requests for five minutes. It is
+visible under Prometheus **Alerts**; notifications are not configured.
+
+Node and container metrics require a Linux Docker host with host cgroups and
+Docker Compose labels visible to the exporters. Rootless or nested Docker
+setups may leave the container-count panel empty. cAdvisor is privileged and
+reads host cgroups and Docker data, so keep these monitoring ports on localhost
+and do not expose its endpoint to the internet. Prometheus and Grafana data use
+named volumes; remove them along with the app stack only when you want to
+discard monitoring history and settings:
+
+```bash
+docker compose down --volumes
+```
