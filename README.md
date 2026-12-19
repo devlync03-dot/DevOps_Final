@@ -52,3 +52,96 @@ pods -n ecommerce`). PostgreSQL and the frontend do not have HPAs.
 Minikube runs locally and does not create AWS charges; it uses the host's CPU
 and memory. Deploying these resources to a cloud Kubernetes cluster can incur
 compute, storage, and load-balancer costs.
+
+## Phase 8: Terraform on AWS
+
+The Terraform configuration in `terraform/` creates a public VPC with two
+subnets, an Application Load Balancer, and an Auto Scaling Group of `t3.micro`
+EC2 instances. Each EC2 instance runs the Docker Compose application stack.
+
+### Prepare credentials and inputs
+
+1. In AWS Systems Manager Parameter Store, create two **SecureString**
+   parameters, encrypted with the AWS-managed `alias/aws/ssm` key:
+   - `/ecommerce/prod/db_password` — use at least 16 URL-safe characters
+     (`A-Z`, `a-z`, `0-9`, `.`, `_`, `~`, or `-`).
+   - `/ecommerce/prod/jwt_secret` — use a random secret of at least 32
+     URL-safe characters.
+   The EC2 instance role can read only these parameter names. The secret values
+   are not embedded in Terraform user data or state.
+2. Ensure the four Docker Hub images (`user-service`, `product-service`,
+   `order-service`, and `frontend`) are public. The bootstrap does not log in
+   to Docker Hub.
+3. Create an EC2 key pair in the region you will use, then create the ignored
+   local file `terraform/terraform.tfvars` with your own values:
+
+   ```hcl
+   aws_region         = "us-east-1"
+   dockerhub_username = "your-dockerhub-username"
+   ssh_allowed_cidr   = "YOUR_PUBLIC_IPV4/32"
+   ssh_key_name       = "your-existing-ec2-key-pair"
+   image_tag          = "latest"
+   ```
+
+   Replace the example values. Keep `terraform.tfvars` and Terraform state
+   private; both are excluded from Git.
+4. Configure AWS credentials locally with an IAM identity allowed to create
+   the VPC, EC2, ELB, Auto Scaling, IAM role/profile, and related resources.
+
+### Plan and deploy
+
+```bash
+cd terraform
+terraform init
+terraform fmt -check
+terraform validate
+terraform plan
+terraform apply
+terraform output -raw alb_dns_name
+```
+
+Open `http://<alb_dns_name>` in a browser. The ALB forwards port 80 to the
+gateway container, and its target group uses `/health` to check each EC2
+instance. First boot takes a few minutes while the instance installs Docker,
+retrieves the two SecureString values, pulls the images, and waits for Compose
+health checks.
+
+### What the resources do
+
+- **VPC, public subnets, internet gateway, route table:** provide two
+  internet-routable networks in separate Availability Zones.
+- **Security groups:** expose HTTP on the ALB to the internet; allow instance
+  HTTP only from the ALB security group; restrict SSH to `ssh_allowed_cidr`.
+- **ALB, target group, listener:** accept HTTP, check `/health`, and forward
+  requests only to healthy instances.
+- **Launch Template:** selects the latest Amazon Linux 2023 x86_64 AMI, sets
+  `t3.micro`, attaches the SSH key and least-privilege SSM read role, and uses
+  user data to install Docker/Compose and launch the app.
+- **Auto Scaling Group:** keeps one instance initially, can grow to three, and
+  registers its instances in the ALB target group.
+- **Target-tracking policy:** when average instance CPU stays above the 50%
+  target, Auto Scaling adds capacity; when CPU is below target and a scale-in
+  is safe, it removes capacity. AWS adjusts gradually using its scaling
+  cooldowns and instance warm-up, so it is not an instantaneous threshold.
+
+**Important demo limitation:** every ASG instance runs its own PostgreSQL
+container and local volume. If the ASG scales out, requests can reach separate
+databases, so user/order data is not shared; instance replacement also loses
+that instance's database volume. This is suitable only for demonstrating the
+requested Terraform resources, not production. A real multi-instance design
+needs a shared managed database (for example RDS) and stateless app instances.
+
+### Cost and cleanup
+
+`t3.micro` may be free-tier eligible depending on your account and current AWS
+terms, but the Application Load Balancer, public IPv4 addresses, and EBS root
+volumes can still incur charges. Check current pricing for your region before
+applying. Destroy the resources when finished:
+
+```bash
+cd terraform
+terraform destroy
+```
+
+The SecureString parameters are created separately in Parameter Store and are
+not deleted by `terraform destroy`; remove them separately if no longer needed.
