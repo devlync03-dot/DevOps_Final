@@ -40,6 +40,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
+    environment: DOCKERHUB_USERNAME
     strategy:
       fail-fast: false
       matrix:
