@@ -1,0 +1,119 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: ecommerce-asg-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to AWS Auto Scaling Group
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      vars.AWS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ASG_NAME: ${{ vars.ASG_NAME }}
+      IMAGE_TAG_PARAMETER_NAME: ${{ vars.IMAGE_TAG_PARAMETER_NAME }}
+      IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: GitHubActions-${{ github.run_id }}
+
+      - name: Update image tag and deploy to in-service instances
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]
+
+          aws ssm put-parameter \
+            --name "$IMAGE_TAG_PARAMETER_NAME" \
+            --type String \
+            --value "$IMAGE_TAG" \
+            --overwrite
+
+          mapfile -t instance_ids < <(
+            aws autoscaling describe-auto-scaling-groups \
+              --auto-scaling-group-names "$ASG_NAME" \
+              --query 'AutoScalingGroups[0].Instances[?LifecycleState==`InService`].InstanceId' \
+              --output text | tr '\t' '\n'
+          )
+          if [[ ${#instance_ids[@]} -eq 0 || "${instance_ids[0]}" == "None" ]]; then
+            echo "No in-service instances found in $ASG_NAME" >&2
+            exit 1
+          fi
+
+          commands="$(cat <<'REMOTE_SCRIPT'
+          set -eu
+          cd /opt/ecommerce
+          new_tag="__IMAGE_TAG__"
+          previous_tag="$(sed -n 's/^IMAGE_TAG=//p' .env)"
+          case "$previous_tag" in
+            ""|*[!A-Za-z0-9_.-]*)
+              echo "Invalid previous image tag in /opt/ecommerce/.env" >&2
+              exit 1
+              ;;
+          esac
+          IMAGE_TAG="$new_tag" docker compose --env-file .env -f compose.yaml pull user-service product-service order-service frontend
+          # Updating services in place preserves the host's PostgreSQL volume.
+          if ! IMAGE_TAG="$new_tag" docker compose --env-file .env -f compose.yaml up --detach --wait --wait-timeout 300; then
+            echo "New image health check failed; restoring image tag $previous_tag" >&2
+            if ! IMAGE_TAG=$previous_tag docker compose --env-file .env -f compose.yaml up --detach --wait --wait-timeout 300; then
+              echo "Rollback to image tag $previous_tag also failed" >&2
+              exit 2
+            fi
+            exit 1
+          fi
+          sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$new_tag/" .env
+          REMOTE_SCRIPT
+          )"
+          commands="${commands//__IMAGE_TAG__/$IMAGE_TAG}"
+          command_id="$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --instance-ids "${instance_ids[@]}" \
+            --parameters "$(jq -cn --arg command "$commands" '{commands: [$command]}')" \
+            --timeout-seconds 900 \
+            --max-concurrency 100% \
+            --max-errors 0 \
+            --query Command.CommandId \
+            --output text)"
+
+          for attempt in $(seq 1 60); do
+            invocations="$(aws ssm list-command-invocations \
+              --command-id "$command_id" \
+              --details \
+              --output json)"
+            statuses="$(jq -r '[.CommandInvocations[].Status] | join(" ")' <<< "$invocations")"
+            echo "SSM deployment status: ${statuses:-pending}"
+
+            if grep -Eq '(^| )(Failed|Cancelled|TimedOut|Cancelling|Undeliverable|Terminated|DeliveryTimedOut|ExecutionTimedOut|InvalidPlatform|AccessDenied|NoInstancesInTag)( |$)' <<< "$statuses"; then
+              jq -r '.CommandInvocations[] | select(.Status != "Success") | "\(.InstanceId): \(.Status) \(.StandardErrorContent)"' <<< "$invocations" >&2
+              exit 1
+            fi
+
+            completed="$(jq '[.CommandInvocations[] | select(.Status == "Success")] | length' <<< "$invocations")"
+            if [[ "$completed" -eq "${#instance_ids[@]}" ]]; then
+              exit 0
+            fi
+
+            sleep 15
+          done
+
+          echo "Timed out waiting for SSM command $command_id" >&2
+          exit 1

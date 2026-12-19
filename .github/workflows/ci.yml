@@ -87,10 +87,85 @@ jobs:
         if: always()
         run: docker compose down --volumes --remove-orphans
 
+      - name: Run SonarQube analysis
+        if: ${{ vars.SONAR_HOST_URL != '' }}
+        uses: SonarSource/sonarqube-scan-action@v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+
+  security-images:
+    name: Scan ${{ matrix.image }} image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: user-service
+            context: ./services/user-service
+          - image: product-service
+            context: ./services/product-service
+          - image: order-service
+            context: ./services/order-service
+          - image: frontend
+            context: ./frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build image for scanning
+        run: docker build --tag local/${{ matrix.image }}:${{ github.sha }} ${{ matrix.context }}
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: local/${{ matrix.image }}:${{ github.sha }}
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+          severity: CRITICAL
+          exit-code: "1"
+          scanners: vuln
+
+      - name: Upload Trivy image report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-${{ matrix.image }}
+          path: trivy-${{ matrix.image }}.sarif
+          if-no-files-found: ignore
+          retention-days: 7
+
+  security-terraform:
+    name: Scan Terraform configuration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Scan Terraform with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: terraform
+          format: sarif
+          output: trivy-terraform.sarif
+          severity: CRITICAL
+          exit-code: "1"
+
+      - name: Upload Trivy Terraform report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-terraform
+          path: trivy-terraform.sarif
+          if-no-files-found: ignore
+          retention-days: 7
+
   build-and-push:
     name: Build and push ${{ matrix.image }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, e2e]
+    needs: [test, e2e, security-images, security-terraform]
     runs-on: ubuntu-latest
     environment: DOCKERHUB_USERNAME
     strategy:

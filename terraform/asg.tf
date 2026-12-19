@@ -9,7 +9,7 @@ data "aws_iam_policy_document" "ec2_assume_role" {
   }
 }
 
-data "aws_iam_policy_document" "read_app_secrets" {
+data "aws_iam_policy_document" "read_runtime_parameters" {
   statement {
     actions = [
       "ssm:GetParameter",
@@ -18,6 +18,7 @@ data "aws_iam_policy_document" "read_app_secrets" {
     resources = [
       "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${var.db_password_parameter_name}",
       "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${var.jwt_secret_parameter_name}",
+      "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter${var.image_tag_parameter_name}",
     ]
   }
 
@@ -36,10 +37,16 @@ resource "aws_iam_role" "ec2" {
   }
 }
 
-resource "aws_iam_role_policy" "read_app_secrets" {
-  name   = "${var.project_name}-read-app-secrets"
+resource "aws_iam_role_policy" "read_runtime_parameters" {
+  name   = "${var.project_name}-read-runtime-parameters"
   role   = aws_iam_role.ec2.id
-  policy = data.aws_iam_policy_document.read_app_secrets.json
+  policy = data.aws_iam_policy_document.read_runtime_parameters.json
+}
+
+resource "aws_iam_role_policy_attachment" "ssm_managed_instance_core" {
+  # Systems Manager is the deployment channel, avoiding SSH for routine releases.
+  role       = aws_iam_role.ec2.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_instance_profile" "ec2" {
@@ -59,7 +66,10 @@ resource "aws_launch_template" "app" {
     name = aws_iam_instance_profile.ec2.name
   }
 
-  depends_on = [aws_iam_role_policy.read_app_secrets]
+  depends_on = [
+    aws_iam_role_policy.read_runtime_parameters,
+    aws_iam_role_policy_attachment.ssm_managed_instance_core,
+  ]
 
   metadata_options {
     http_endpoint = "enabled"
@@ -72,6 +82,7 @@ resource "aws_launch_template" "app" {
 
     dnf install -y docker awscli-2 curl
     mkdir -p /usr/local/lib/docker/cli-plugins /opt/ecommerce
+    systemctl enable --now amazon-ssm-agent
     curl -fsSL "https://github.com/docker/compose/releases/download/${var.docker_compose_version}/docker-compose-linux-x86_64" \
       -o /usr/local/lib/docker/cli-plugins/docker-compose
     chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
@@ -89,13 +100,22 @@ resource "aws_launch_template" "app" {
       --with-decryption \
       --query 'Parameter.Value' \
       --output text)"
+    IMAGE_TAG="$(aws ssm get-parameter \
+      --region ${var.aws_region} \
+      --name '${var.image_tag_parameter_name}' \
+      --query 'Parameter.Value' \
+      --output text)"
+    if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      echo "Invalid Docker image tag in SSM parameter" >&2
+      exit 1
+    fi
 
     cat > /opt/ecommerce/.env <<EOF
     POSTGRES_USER=shop_app
     POSTGRES_PASSWORD=$DB_PASSWORD
     JWT_SECRET=$JWT_SECRET
     DOCKERHUB_USERNAME=${var.dockerhub_username}
-    IMAGE_TAG=${var.image_tag}
+    IMAGE_TAG=$IMAGE_TAG
     EOF
     chmod 0600 /opt/ecommerce/.env
 
@@ -250,7 +270,8 @@ resource "aws_launch_template" "app" {
     resource_type = "instance"
 
     tags = {
-      Name = "${var.project_name}-app"
+      Name    = "${var.project_name}-app"
+      Project = var.project_name
     }
   }
 
@@ -277,6 +298,12 @@ resource "aws_autoscaling_group" "app" {
   tag {
     key                 = "Name"
     value               = "${var.project_name}-app"
+    propagate_at_launch = true
+  }
+
+  tag {
+    key                 = "Project"
+    value               = var.project_name
     propagate_at_launch = true
   }
 

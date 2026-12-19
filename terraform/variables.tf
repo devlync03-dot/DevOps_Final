@@ -52,14 +52,14 @@ variable "dockerhub_username" {
   }
 }
 
-variable "image_tag" {
-  description = "Tag used for the four Docker Hub images."
+variable "image_tag_parameter_name" {
+  description = "SSM String parameter containing the immutable Docker image tag used by new instances."
   type        = string
-  default     = "latest"
+  default     = "/ecommerce/prod/image_tag"
 
   validation {
-    condition     = can(regex("^[A-Za-z0-9_.-]+$", var.image_tag))
-    error_message = "Image tags may contain only letters, numbers, dots, underscores, and hyphens."
+    condition     = can(regex("^/[A-Za-z0-9_./-]+$", var.image_tag_parameter_name))
+    error_message = "Use an absolute SSM parameter name containing only letters, numbers, _, ., /, and -."
   }
 }
 
@@ -93,5 +93,16 @@ variable "jwt_secret_parameter_name" {
   validation {
     condition     = can(regex("^/[A-Za-z0-9_./-]+$", var.jwt_secret_parameter_name))
     error_message = "Use an absolute SSM parameter name containing only letters, numbers, _, ., /, and -."
+  }
+}
+
+variable "github_repository" {
+  description = "GitHub owner/repository allowed to assume the deployment role."
+  type        = string
+  default     = "devlync03-dot/DevOps_Final"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "Set github_repository to owner/repository."
   }
 }
