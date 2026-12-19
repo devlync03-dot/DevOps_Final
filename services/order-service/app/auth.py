@@ -1,8 +1,9 @@
 import os
 
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jwt.exceptions import InvalidTokenError
 
 
 ALGORITHM = "HS256"
@@ -31,5 +32,5 @@ def get_current_user_id(
             algorithms=[ALGORITHM],
         )
         return int(payload.get("sub"))
-    except (JWTError, TypeError, ValueError):
+    except (InvalidTokenError, TypeError, ValueError):
         raise credentials_exception

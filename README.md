@@ -278,6 +278,11 @@ reachable hosted server if you want CI analysis.
   move them to private subnets, remove SSH ingress/key-pair access, and use
   Systems Manager Session Manager instead. Restrict broad outbound access with
   VPC endpoints or controlled egress when the project grows.
+- **Current Trivy gate:** the first scan correctly failed on `AWS-0054` (no
+  HTTPS listener) and `AWS-0104` (unrestricted egress from the ALB and instance
+  security groups). These are known demo configuration risks, not scanner
+  errors. Do not disable the CRITICAL gate; add HTTPS and controlled egress
+  before expecting image publishing and CD to proceed.
 - **Monitoring:** cAdvisor is privileged and mounts host filesystems. Keep it
   on trusted hosts and do not publish its port. Monitoring endpoints in the
   Compose file are localhost-bound where they have host ports.

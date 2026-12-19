@@ -12,7 +12,9 @@ RUN npm run build
 FROM node:22-alpine AS runner
 ENV NODE_ENV=production
 WORKDIR /app
-RUN addgroup -S nextjs && adduser -S nextjs -G nextjs
+# The standalone server uses node directly, so omit npm and its unused runtime dependencies.
+RUN addgroup -S nextjs && adduser -S nextjs -G nextjs \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=builder --chown=nextjs:nextjs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nextjs /app/.next/static ./.next/static
 USER nextjs

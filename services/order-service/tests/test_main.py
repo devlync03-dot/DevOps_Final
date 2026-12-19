@@ -1,14 +1,14 @@
 import os
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
-os.environ.setdefault("JWT_SECRET", "test-only-secret")
+os.environ.setdefault("JWT_SECRET", "test-only-secret-that-is-at-least-32-bytes")
 os.environ.setdefault("PRODUCT_SERVICE_URL", "http://product-service:8000")
 
 from unittest.mock import patch
 
 import httpx
+import jwt
 from fastapi.testclient import TestClient
-from jose import jwt
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
