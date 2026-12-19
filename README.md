@@ -240,8 +240,9 @@ needs a shared managed database (for example RDS) and stateless app instances.
 
 The GitHub Actions CI workflow builds each of the four application images for
 Trivy scanning and scans the Terraform configuration. A **CRITICAL** finding
-fails its scan job, and SARIF reports are uploaded as short-lived workflow
-artifacts. Image publishing waits for tests, E2E, and both security jobs.
+fails its scan job, and SARIF reports of the blocking findings are uploaded as
+short-lived workflow artifacts. Image publishing waits for tests, E2E, and both
+security jobs.
 
 SonarQube analysis is optional. If `SONAR_HOST_URL` is configured as a GitHub
 Actions variable and `SONAR_TOKEN` as a secret, CI runs the scan and waits for

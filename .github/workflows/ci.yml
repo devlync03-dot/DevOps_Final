@@ -126,6 +126,7 @@ jobs:
           severity: CRITICAL
           exit-code: "1"
           scanners: vuln
+          limit-severities-for-sarif: true
 
       - name: Upload Trivy image report
         if: always()
@@ -152,6 +153,7 @@ jobs:
           output: trivy-terraform.sarif
           severity: CRITICAL
           exit-code: "1"
+          limit-severities-for-sarif: true
 
       - name: Upload Trivy Terraform report
         if: always()
