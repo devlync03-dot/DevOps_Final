@@ -53,11 +53,12 @@ test("a user can add a product to the cart and place an order", async ({ page })
   await expect(page.getByRole("heading", { name: /Order #/ })).toBeVisible();
 });
 
-test("each service health endpoint is available through the gateway", async ({ request }) => {
+test("all service health endpoints are available through the gateway", async ({ request }) => {
   for (const path of [
     "/api/users/health",
     "/api/products/health",
     "/api/orders/health",
+    "/health",
   ]) {
     const response = await request.get(path);
     expect(response.status(), path).toBe(200);
