@@ -111,11 +111,12 @@ MINIKUBE_IP="$(minikube ip)"
 curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/users/health
 curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/products/health
 curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/orders/health
+curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/products
 ```
 
-Each successful health request returns `{"status":"ok"}`. To open the site in a
-browser, add the output of `minikube ip` followed by `shop.local` to your
-machine's hosts file.
+Each successful health request returns `{"status":"ok"}`; the products request
+returns the seeded product list. To open the site in a browser, add the output
+of `minikube ip` followed by `shop.local` to your machine's hosts file.
 
 Watch the CPU-based HPAs, then generate product-list traffic for three minutes:
 

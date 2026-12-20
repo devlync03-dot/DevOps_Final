@@ -25,7 +25,7 @@ metadata:
   name: product-service-ingress
   annotations:
     nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /products/$2
+    nginx.ingress.kubernetes.io/rewrite-target: /products$1$2
 spec:
   ingressClassName: nginx
   rules:
@@ -67,7 +67,7 @@ metadata:
   name: order-service-ingress
   annotations:
     nginx.ingress.kubernetes.io/use-regex: "true"
-    nginx.ingress.kubernetes.io/rewrite-target: /orders/$2
+    nginx.ingress.kubernetes.io/rewrite-target: /orders$1$2
 spec:
   ingressClassName: nginx
   rules:
