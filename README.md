@@ -1,23 +1,25 @@
-# DevOps_Final
+0# DevOps_Final
 
 ## Project overview
 
 A learning project for a three-tier e-commerce application. The Next.js
 frontend is served through an Nginx gateway; the gateway routes API calls to
 three FastAPI services. PostgreSQL stores each service's data in a separate
-database. The same application can be run with Docker Compose, Kubernetes, or
-the AWS infrastructure in `terraform/`.
+database. Run the application with Docker Compose or deploy it to a local
+Minikube cluster. No cloud account is required for this architecture.
 
 ```mermaid
 flowchart LR
-  Browser --> ALB["AWS Application Load Balancer"]
-  ALB --> EC2["AWS Auto Scaling Group"]
-  EC2 --> Gateway["Nginx gateway"]
-  Browser --> LocalGateway["Local Compose gateway"]
-  Gateway --> Frontend["Next.js frontend"]
-  Gateway --> Users["FastAPI user-service"]
-  Gateway --> Products["FastAPI product-service"]
-  Gateway --> Orders["FastAPI order-service"]
+  Browser --> LocalGateway["Compose Nginx gateway"]
+  LocalGateway --> Frontend["Next.js frontend"]
+  LocalGateway --> Users["FastAPI user-service"]
+  LocalGateway --> Products["FastAPI product-service"]
+  LocalGateway --> Orders["FastAPI order-service"]
+  Browser --> Ingress["Minikube Ingress"]
+  Ingress --> K8sFrontend["Frontend service"]
+  Ingress --> Users
+  Ingress --> Products
+  Ingress --> Orders
   Users --> DB[("PostgreSQL\nuser_db")]
   Products --> DB2[("PostgreSQL\nproduct_db")]
   Orders --> DB3[("PostgreSQL\norder_db")]
@@ -30,12 +32,8 @@ flowchart LR
   Grafana --> Prometheus
 
   GitHub["GitHub Actions CI"] --> DockerHub
-  GitHub -->|"OIDC + SSM Run Command"| EC2
-  DockerHub --> EC2
-  Terraform --> AWS["VPC, ALB, ASG"]
-  AWS --> ALB
-  AWS --> EC2
-  K8s["Kubernetes manifests"] -. optional local deployment .-> Cluster["kind / Minikube"]
+  DockerHub --> Cluster["Local Minikube"]
+  Ansible --> Cluster
 ```
 
 ## Run locally with Docker Compose
@@ -85,13 +83,12 @@ data.
 
 ## Phase 7: Kubernetes
 
-These manifests use the `ecommerce` namespace, a 5Gi PostgreSQL PVC, and Docker
-Hub images accessible to the cluster. Private images need an image pull secret.
-Before applying them:
+These manifests use the `ecommerce` namespace, a 5Gi PostgreSQL PVC, and public
+Docker Hub images. Private images need an image pull secret. Before applying:
 
-1. Replace `your-dockerhub-username` in the four image references under
-   `k8s/` with the Docker Hub account that owns the images published by CI.
-2. Replace the placeholder values in `k8s/secret.yaml`. Use a URL-safe
+1. The four image references use the Docker Hub namespace `kaleem830`; change
+   them if you publish images under a different account.
+2. Replace the placeholder values in `k8s/secret.yaml` locally. Use a URL-safe
    PostgreSQL password because the services build their database URLs from it.
    Do not commit real credentials.
 
@@ -102,17 +99,18 @@ server:
 minikube start --driver=docker --cpus=4 --memory=8192
 minikube addons enable ingress
 minikube addons enable metrics-server
-kubectl apply -k k8s
-kubectl wait --for=condition=available deployment --all -n ecommerce --timeout=5m
-kubectl get pods,services,ingress,hpa -n ecommerce
+minikube kubectl -- apply -k k8s
+minikube kubectl -- wait --for=condition=available deployment --all -n ecommerce --timeout=5m
+minikube kubectl -- get pods,services,ingress,hpa -n ecommerce
 ```
 
 Check the API through the Ingress without editing `/etc/hosts`:
 
 ```bash
-curl --resolve shop.local:80:$(minikube ip) http://shop.local/api/users/health
-curl --resolve shop.local:80:$(minikube ip) http://shop.local/api/products/health
-curl --resolve shop.local:80:$(minikube ip) http://shop.local/api/orders/health
+MINIKUBE_IP="$(minikube ip)"
+curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/users/health
+curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/products/health
+curl --fail --show-error --resolve "shop.local:80:${MINIKUBE_IP}" http://shop.local/api/orders/health
 ```
 
 Each successful health request returns `{"status":"ok"}`. To open the site in a
@@ -122,127 +120,58 @@ machine's hosts file.
 Watch the CPU-based HPAs, then generate product-list traffic for three minutes:
 
 ```bash
-kubectl get hpa -n ecommerce -w
+minikube kubectl -- get hpa -n ecommerce -w
 # In another terminal; install hey first with: go install github.com/rakyll/hey@latest
 hey -z 180s -c 40 -H "Host: shop.local" http://$(minikube ip)/api/products
 ```
 
 The three microservice HPAs target 60% of each pod's requested CPU, with 2–6
 replicas. Scaling is not guaranteed by a fixed request count: `hey` must create
-enough CPU load, and metrics-server must be reporting metrics (`kubectl top
-pods -n ecommerce`). PostgreSQL and the frontend do not have HPAs.
+enough CPU load, and metrics-server must be reporting metrics
+(`minikube kubectl -- top pods -n ecommerce`). PostgreSQL and the frontend do
+not have HPAs.
 
-Minikube runs locally and does not create AWS charges; it uses the host's CPU
-and memory. Deploying these resources to a cloud Kubernetes cluster can incur
-compute, storage, and load-balancer costs.
+Minikube runs locally and uses the host's CPU, memory, and disk. It does not
+provision cloud infrastructure.
 
-## Phase 8: Terraform on AWS
+## Phase 8: CI and local release automation
 
-The Terraform configuration in `terraform/` creates a public VPC with two
-subnets, an Application Load Balancer, and an Auto Scaling Group of `t3.micro`
-EC2 instances. Each EC2 instance runs the Docker Compose application stack.
+GitHub Actions runs the unit tests, Playwright end-to-end tests, Ansible syntax
+check, and Trivy critical-vulnerability scans for the four application images.
+On a successful push to `main`, it publishes each image to Docker Hub with both
+the 40-character commit SHA and the `latest` tag.
 
-### Prepare credentials and inputs
+Configure the GitHub Environment named `DOCKERHUB_USERNAME` with these secrets:
 
-1. In AWS Systems Manager Parameter Store, create two **SecureString**
-   parameters, encrypted with the AWS-managed `alias/aws/ssm` key:
-   - `/ecommerce/prod/db_password` — use at least 16 URL-safe characters
-     (`A-Z`, `a-z`, `0-9`, `.`, `_`, `~`, or `-`).
-   - `/ecommerce/prod/jwt_secret` — use a random secret of at least 32
-     URL-safe characters.
-   The EC2 instance role can read only these parameter names. The secret values
-   are not embedded in Terraform user data or state.
-2. Configure AWS CLI credentials locally with an IAM identity allowed to
-   create the VPC, EC2, ELB, Auto Scaling, IAM role/profile, and related
-   resources.
-3. Create the image-tag parameter as a non-secret **String** before the first
-   Terraform apply. It starts at `latest`; the CD workflow updates it to each
-   successful commit SHA:
+| Secret | Value |
+| --- | --- |
+| `DOCKERHUB_USERNAME` | Your Docker Hub username (`kaleem830`) |
+| `DOCKERHUB_TOKEN` | A Docker Hub access token |
 
-   ```bash
-   aws ssm put-parameter \
-     --name /ecommerce/prod/image_tag \
-     --type String \
-     --value latest \
-     --overwrite \
-     --region us-east-1
-   ```
+No AWS account, AWS access keys, or AWS deployment workflow are used.
 
-   Change the name or region if your Terraform variables use different values.
-4. Ensure the four Docker Hub images (`user-service`, `product-service`,
-   `order-service`, and `frontend`) are public. The bootstrap does not log in
-   to Docker Hub.
-5. Create an EC2 key pair in the region you will use, then create the ignored
-   local file `terraform/terraform.tfvars` with your own values:
-
-   ```hcl
-   aws_region        = "us-east-1"
-   dockerhub_username = "your-dockerhub-username"
-   ssh_allowed_cidr  = "YOUR_PUBLIC_IPV4/32"
-   ssh_key_name      = "your-existing-ec2-key-pair"
-   ```
-
-   Replace the example values. Keep `terraform.tfvars` and Terraform state
-   private; both are excluded from Git.
-
-### Plan and deploy
+After applying the Kubernetes manifests once, use Ansible from the repository
+root to release the exact image version produced by a successful CI run:
 
 ```bash
-cd terraform
-terraform init
-terraform fmt -check
-terraform validate
-terraform plan
-terraform apply
-terraform output -raw alb_dns_name
+sudo apt update
+sudo apt install -y ansible
+ansible-playbook --syntax-check ansible/deploy.yml
+ansible-playbook ansible/deploy.yml -e "image_tag=YOUR_40_CHARACTER_COMMIT_SHA"
 ```
 
-Open `http://<alb_dns_name>` in a browser. The ALB forwards port 80 to the
-gateway container, and its target group uses `/health` to check each EC2
-instance. First boot takes a few minutes while the instance installs Docker,
-retrieves the two SecureString values, pulls the images, and waits for Compose
-health checks. Terraform also creates the GitHub OIDC deployment role and
-outputs the values needed to configure it:
-
-```bash
-terraform output -raw autoscaling_group_name
-terraform output -raw image_tag_parameter_name
-terraform output -raw github_deploy_role_arn
-```
-
-### What the resources do
-
-- **VPC, public subnets, internet gateway, route table:** provide two
-  internet-routable networks in separate Availability Zones.
-- **Security groups:** expose HTTP on the ALB to the internet; allow instance
-  HTTP only from the ALB security group; restrict SSH to `ssh_allowed_cidr`.
-- **ALB, target group, listener:** accept HTTP, check `/health`, and forward
-  requests only to healthy instances.
-- **Launch Template:** selects the latest Amazon Linux 2023 x86_64 AMI, sets
-  `t3.micro`, attaches the SSH key and an instance role for the required SSM
-  parameters and Systems Manager, and uses user data to install Docker/Compose
-  and launch the app.
-- **Auto Scaling Group:** keeps one instance initially, can grow to three, and
-  registers its instances in the ALB target group.
-- **Target-tracking policy:** when average instance CPU stays above the 50%
-  target, Auto Scaling adds capacity; when CPU is below target and a scale-in
-  is safe, it removes capacity. AWS adjusts gradually using its scaling
-  cooldowns and instance warm-up, so it is not an instantaneous threshold.
-
-**Important demo limitation:** every ASG instance runs its own PostgreSQL
-container and local volume. If the ASG scales out, requests can reach separate
-databases, so user/order data is not shared; instance replacement also loses
-that instance's database volume. This is suitable only for demonstrating the
-requested Terraform resources, not production. A real multi-instance design
-needs a shared managed database (for example RDS) and stateless app instances.
+Ansible refuses to run unless the current context is Minikube and the supplied
+tag is a full commit SHA. It first verifies that all four image tags exist in
+Docker Hub, then updates the deployments and waits for each rollout to finish.
+A manual release is continuous delivery with a human promotion step;
+GitHub-hosted runners cannot directly reach Minikube running on your laptop.
 
 ## Phase 10: Security scanning and SonarQube
 
-The GitHub Actions CI workflow builds each of the four application images for
-Trivy scanning and scans the Terraform configuration. A **CRITICAL** finding
-fails its scan job, and SARIF reports of the blocking findings are uploaded as
-short-lived workflow artifacts. Image publishing waits for tests, E2E, and both
-security jobs.
+The GitHub Actions CI workflow builds each application image for Trivy
+scanning. A **CRITICAL** vulnerability fails its scan job, and SARIF reports
+are uploaded as short-lived workflow artifacts. Image publishing waits for
+tests, E2E, Ansible syntax validation, and image security scans.
 
 SonarQube analysis is optional. If `SONAR_HOST_URL` is configured as a GitHub
 Actions variable and `SONAR_TOKEN` as a secret, CI runs the scan and waits for
@@ -263,73 +192,28 @@ reachable hosted server if you want CI analysis.
 ### Security review and hardening
 
 - **Already in place:** application Dockerfiles use build/runtime stages and
-  non-root users; the frontend uses `npm ci`; Terraform keeps database/JWT
-  values in SSM SecureString and writes the instance `.env` with restrictive
-  permissions; the EC2 role reads only named parameters; GitHub deploys with
-  OIDC rather than stored AWS access keys; `.env` and Terraform state files are
-  ignored by Git.
+  non-root users; the frontend uses `npm ci`; `.env` is ignored by Git; CI
+  scans application images for critical vulnerabilities before publishing.
 - **Images and workflows:** pin base images and GitHub Actions to immutable
   digests/commit SHAs, not moving tags. Rotate the scoped Docker Hub token and
   keep image publishing credentials in the protected GitHub Environment.
 - **Containers:** add read-only root filesystems, drop Linux capabilities,
   enable `no-new-privileges`, and set CPU/memory limits where compatible with
   each service. Keep the existing non-root users.
-- **AWS network:** the ALB currently accepts public HTTP only. Add ACM-backed
-  HTTPS before handling real credentials. Instances are in public subnets;
-  move them to private subnets, remove SSH ingress/key-pair access, and use
-  Systems Manager Session Manager instead. Restrict broad outbound access with
-  VPC endpoints or controlled egress when the project grows.
-- **Current Trivy gate:** the first scan correctly failed on `AWS-0054` (no
-  HTTPS listener) and `AWS-0104` (unrestricted egress from the ALB and instance
-  security groups). These are known demo configuration risks, not scanner
-  errors. Do not disable the CRITICAL gate; add HTTPS and controlled egress
-  before expecting image publishing and CD to proceed.
 - **Monitoring:** cAdvisor is privileged and mounts host filesystems. Keep it
   on trusted hosts and do not publish its port. Monitoring endpoints in the
   Compose file are localhost-bound where they have host ports.
 - **Kubernetes:** `k8s/secret.yaml` contains placeholders only. Base64 is not
   encryption; use an external secret manager and enable encryption at rest
   before using real credentials.
-- **Terraform state:** local state is not a suitable shared production
-  backend. Use an encrypted, versioned remote backend with locking and tightly
-  scoped access before team or production use.
-- **ASG data model:** every EC2 instance has its own local PostgreSQL volume.
-  Scaling beyond one instance does not share user/order data. Use a managed
-  shared database such as RDS before treating the ASG as a real multi-instance
-  service.
 
-## Phase 11: Continuous deployment
+## Phase 11: Manual release to Minikube
 
-`.github/workflows/cd.yml` runs only after a successful CI workflow triggered
-by a push to `main`. Deployment is disabled until the repository variable
-`AWS_DEPLOY_ENABLED` is set to `true`. It assumes the Terraform-created role
-through GitHub OIDC, writes the successful commit SHA to the SSM image-tag
-parameter, then uses SSM Run Command to pull and start that immutable image on
-every in-service ASG instance. The command waits for Compose health checks and
-attempts to restore the previous image tag if the new containers fail health
-checks. Replacements launched later read the latest tag from SSM at boot.
-
-After `terraform apply`, configure these **repository Actions variables** in
-GitHub (Settings → Secrets and variables → Actions → Variables):
-
-| Variable | Value |
-| --- | --- |
-| `AWS_DEPLOY_ENABLED` | `true` (set only after verifying the AWS setup) |
-| `AWS_REGION` | The Terraform `aws_region`, for example `us-east-1` |
-| `ASG_NAME` | `terraform output -raw autoscaling_group_name` |
-| `IMAGE_TAG_PARAMETER_NAME` | `terraform output -raw image_tag_parameter_name` |
-| `AWS_DEPLOY_ROLE_ARN` | `terraform output -raw github_deploy_role_arn` |
-
-The existing CI publishing job also needs the `DOCKERHUB_USERNAME` GitHub
-Environment with `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets. For
-SonarQube, add `SONAR_HOST_URL` as a variable and `SONAR_TOKEN` as a secret.
-No AWS access-key secret is required.
-
-This deployment updates containers in place so it does not intentionally
-replace the host's PostgreSQL volume. It is not a substitute for shared
-database storage: ASG scale-out still creates separate local databases, and a
-replacement EC2 instance still has an empty volume. Re-run the workflow with a
-known-good image SHA to recover if an in-place rollback itself fails.
+The GitHub-hosted CI workflow builds and publishes immutable commit-SHA images
+to Docker Hub. After CI succeeds on `main`, copy the full commit SHA from that
+workflow run and execute the Ansible release command in Phase 8. This keeps
+deployment local and avoids exposing your Minikube API or credentials to a
+hosted runner.
 
 ## How the DevOps tools are used
 
@@ -339,33 +223,24 @@ known-good image SHA to recover if an in-place rollback itself fails.
   dependencies, persistent development data, and optional monitoring/SonarQube.
 - **Kubernetes:** namespace, service discovery, probes, resource limits,
   ingress, and CPU-based HPAs for the three microservices.
-- **Terraform and AWS:** repeatable VPC, ALB, security groups, Launch Template,
-  Auto Scaling Group, CPU target tracking, SSM parameters, and GitHub OIDC role.
+- **Ansible:** repeatable local release of tested Docker Hub images to
+  Minikube, with a context check and rollout verification.
 - **GitHub Actions:** service tests, Playwright, image builds/publishing, Trivy,
-  optional SonarQube analysis, and gated AWS deployment.
+  Ansible syntax validation, and optional SonarQube analysis.
 - **Playwright:** browser-level tests for browsing products, authentication,
   checkout/order placement, and gateway health routes.
 - **Prometheus and Grafana:** service/host/container metrics, a provisioned
   dashboard, and a 5xx error-rate alert.
-- **Trivy and SonarQube:** image and Terraform vulnerability/misconfiguration
-  scanning, plus optional source analysis and quality-gate checks.
+- **Trivy and SonarQube:** image vulnerability scanning, plus optional source
+  analysis and quality-gate checks.
 - **Nginx:** one entry point routes browser traffic to the frontend and API
   paths to the correct FastAPI service.
 
 ### Cost and cleanup
 
-`t3.micro` may be free-tier eligible depending on your account and current AWS
-terms, but the Application Load Balancer, public IPv4 addresses, and EBS root
-volumes can still incur charges. Check current pricing for your region before
-applying. Destroy the resources when finished:
-
-```bash
-cd terraform
-terraform destroy
-```
-
-The SecureString parameters are created separately in Parameter Store and are
-not deleted by `terraform destroy`; remove them separately if no longer needed.
+This local Minikube architecture does not create AWS charges. Minikube uses
+your computer's CPU, memory, and disk. Stop it when finished with
+`minikube stop`; `minikube delete` removes the local cluster and its data.
 
 ## Phase 9: Prometheus and Grafana
 

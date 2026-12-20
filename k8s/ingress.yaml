@@ -53,8 +53,8 @@ spec:
     - host: shop.local
       http:
         paths:
-          - path: /api/products/health
-            pathType: Exact
+          - path: /api/products/health(/|$)
+            pathType: ImplementationSpecific
             backend:
               service:
                 name: product-service
@@ -95,8 +95,8 @@ spec:
     - host: shop.local
       http:
         paths:
-          - path: /api/orders/health
-            pathType: Exact
+          - path: /api/orders/health(/|$)
+            pathType: ImplementationSpecific
             backend:
               service:
                 name: order-service

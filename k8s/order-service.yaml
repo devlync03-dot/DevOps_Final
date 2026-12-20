@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: order-service
-          image: docker.io/your-dockerhub-username/order-service:latest
+          image: docker.io/kaleem830/order-service:latest
           imagePullPolicy: Always
           ports:
             - name: http

@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: user-service
-          image: docker.io/your-dockerhub-username/user-service:latest
+          image: docker.io/kaleem830/user-service:latest
           imagePullPolicy: Always
           ports:
             - name: http

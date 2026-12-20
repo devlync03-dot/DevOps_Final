@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: docker.io/your-dockerhub-username/frontend:latest
+          image: docker.io/kaleem830/frontend:latest
           imagePullPolicy: Always
           ports:
             - name: http
