@@ -1,0 +1,6 @@
+projectKey=devops-final
+serverUrl=http://localhost:9000
+serverVersion=26.12.0.136340
+dashboardUrl=http://localhost:9000/dashboard?id=devops-final
+ceTaskId=0a2ec22b-709f-49de-87cd-57c1df3f6c84
+ceTaskUrl=http://localhost:9000/api/ce/task?id=0a2ec22b-709f-49de-87cd-57c1df3f6c84

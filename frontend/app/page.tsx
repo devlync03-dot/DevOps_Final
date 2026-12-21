@@ -18,7 +18,7 @@ export default function ProductsPage() {
 
   return (
     <>
-      <h1>Products</h1>
+      <h1 style={{ color: "blue" }}>Products</h1>
       {error && <p className="error">{error}</p>}
       {!products.length && !error && <p>Loading products...</p>}
       <section className="product-grid">
